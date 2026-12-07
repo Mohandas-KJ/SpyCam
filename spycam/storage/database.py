@@ -1,0 +1,329 @@
+
+"""
+SpyCam - SQLite Database
+
+Manages persistent metadata for recording segments
+and person-detection events.
+"""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from time import time
+from typing import Any
+
+from spycam.utils.logger import get_logger
+
+
+DEFAULT_DATABASE_PATH = Path.home() / "SpyCam" / "spycam.db"
+
+
+class DatabaseError(Exception):
+    """Raised when a database operation fails."""
+
+
+class DatabaseManager:
+    """Handles SpyCam's SQLite database operations."""
+
+    def __init__(
+        self,
+        database_path: Path | str | None = None,
+    ) -> None:
+        self.database_path = (
+            Path(database_path)
+            if database_path
+            else DEFAULT_DATABASE_PATH
+        )
+
+        self.logger = get_logger("database")
+
+        self.database_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        self.initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        """Create a configured SQLite connection."""
+
+        connection = sqlite3.connect(
+            self.database_path,
+            timeout=10,
+        )
+
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+
+        return connection
+
+    def initialize(self) -> None:
+        """Create database tables and indexes if necessary."""
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    connection.execute("PRAGMA journal_mode = WAL")
+
+                    connection.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS recording_segments (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            file_path TEXT NOT NULL,
+                            start_time REAL NOT NULL,
+                            end_time REAL,
+                            file_size_bytes INTEGER,
+                            status TEXT NOT NULL DEFAULT 'recording'
+                                CHECK(status IN ('recording', 'completed', 'failed')),
+                            created_at REAL NOT NULL
+                        )
+                        """
+                    )
+
+                    connection.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS detection_events (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            segment_id INTEGER,
+                            label TEXT NOT NULL DEFAULT 'person',
+                            confidence REAL NOT NULL
+                                CHECK(confidence >= 0 AND confidence <= 1),
+                            detected_at REAL NOT NULL,
+                            FOREIGN KEY(segment_id)
+                                REFERENCES recording_segments(id)
+                                ON DELETE SET NULL
+                        )
+                        """
+                    )
+
+                    connection.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS
+                        idx_recording_start_time
+                        ON recording_segments(start_time)
+                        """
+                    )
+
+                    connection.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS
+                        idx_detection_detected_at
+                        ON detection_events(detected_at)
+                        """
+                    )
+
+                    connection.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS
+                        idx_detection_segment_id
+                        ON detection_events(segment_id)
+                        """
+                    )
+
+            self.logger.info(
+                "Database initialized: %s",
+                self.database_path,
+            )
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Database initialization failed: {exc}"
+            ) from exc
+
+    def create_recording_segment(
+        self,
+        file_path: Path | str,
+        start_time: float | None = None,
+    ) -> int:
+        """
+        Register a new recording segment.
+
+        Returns:
+            ID of the created segment.
+        """
+
+        timestamp = start_time if start_time is not None else time()
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    cursor = connection.execute(
+                        """
+                        INSERT INTO recording_segments
+                        (file_path, start_time, created_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (str(file_path), timestamp, time()),
+                    )
+
+                    return int(cursor.lastrowid)
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to create recording segment: {exc}"
+            ) from exc
+
+    def complete_recording_segment(
+        self,
+        segment_id: int,
+        file_size_bytes: int | None = None,
+        end_time: float | None = None,
+    ) -> None:
+        """Mark a recording segment as completed."""
+
+        if file_size_bytes is not None and file_size_bytes < 0:
+            raise ValueError("File size cannot be negative.")
+
+        timestamp = end_time if end_time is not None else time()
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    cursor = connection.execute(
+                        """
+                        UPDATE recording_segments
+                        SET end_time = ?,
+                            file_size_bytes = ?,
+                            status = 'completed'
+                        WHERE id = ?
+                        """,
+                        (timestamp, file_size_bytes, segment_id),
+                    )
+
+                    if cursor.rowcount == 0:
+                        raise DatabaseError(
+                            f"Recording segment {segment_id} not found."
+                        )
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to complete recording segment: {exc}"
+            ) from exc
+
+    def mark_recording_failed(self, segment_id: int) -> None:
+        """Mark a recording segment as failed."""
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    cursor = connection.execute(
+                        """
+                        UPDATE recording_segments
+                        SET status = 'failed',
+                            end_time = ?
+                        WHERE id = ?
+                        """,
+                        (time(), segment_id),
+                    )
+
+                    if cursor.rowcount == 0:
+                        raise DatabaseError(
+                            f"Recording segment {segment_id} not found."
+                        )
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to update recording status: {exc}"
+            ) from exc
+
+    def add_detection_event(
+        self,
+        confidence: float,
+        detected_at: float | None = None,
+        segment_id: int | None = None,
+        label: str = "person",
+    ) -> int:
+        """
+        Store a detection event.
+
+        Returns:
+            ID of the created event.
+        """
+
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("Confidence must be between 0 and 1.")
+
+        if not label.strip():
+            raise ValueError("Detection label cannot be empty.")
+
+        timestamp = detected_at if detected_at is not None else time()
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    cursor = connection.execute(
+                        """
+                        INSERT INTO detection_events
+                        (segment_id, label, confidence, detected_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            segment_id,
+                            label.strip(),
+                            confidence,
+                            timestamp,
+                        ),
+                    )
+
+                    return int(cursor.lastrowid)
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to store detection event: {exc}"
+            ) from exc
+
+    def get_recording_segments(
+        self,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Retrieve recording segments, newest first."""
+
+        if limit < 1:
+            raise ValueError("Limit must be greater than zero.")
+
+        try:
+            with closing(self._connect()) as connection:
+                rows = connection.execute(
+                    """
+                    SELECT *
+                    FROM recording_segments
+                    ORDER BY start_time DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+
+                return [dict(row) for row in rows]
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to retrieve recording segments: {exc}"
+            ) from exc
+
+    def get_detection_events(
+        self,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Retrieve detection events, newest first."""
+
+        if limit < 1:
+            raise ValueError("Limit must be greater than zero.")
+
+        try:
+            with closing(self._connect()) as connection:
+                rows = connection.execute(
+                    """
+                    SELECT *
+                    FROM detection_events
+                    ORDER BY detected_at DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+
+                return [dict(row) for row in rows]
+
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to retrieve detection events: {exc}"
+            ) from exc
