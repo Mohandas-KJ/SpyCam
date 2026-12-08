@@ -63,7 +63,7 @@ camera:
   device: 0
   resolution: "1280x720"
   fps: 30
-  rotate: 90
+  rotate: 0
 
 detection:
   enabled: true
@@ -76,6 +76,7 @@ recording:
   enabled: true
   segment_seconds: 900
   post_detection_seconds: 180
+  force_landscape: true
 
 storage:
   directory: "~/SpyCam"
@@ -145,7 +146,7 @@ Recordings are saved under `~/SpyCam/recordings/spycam_*.mp4`, logs under `~/Spy
 
 ## Known Limitations
 
-- **CPU/Codec performance:** OpenCV writes segments using `mp4v`; high resolutions/FPS may increase CPU load depending on hardware.
+- **CPU/Codec performance:** Recordings prefer FFmpeg VP9 (`libvpx-vp9`, falling back to `libx264` / `libopenh264` / OpenCV `mp4v`) with `-movflags +faststart` for universal playback in VLC, GNOME Videos, and web browsers; high resolutions/FPS increase CPU load depending on hardware.
 - **No built-in TLS or daemon mode:** `spycam start` runs in the foreground; remote streaming (`--allow-remote`) must only be used behind a TLS reverse proxy or VPN with firewall rules.
 - **No live webcam auto-reconnect:** If the physical camera disconnects persistently (`>10` consecutive read failures), `CaptureWorker` stops cleanly and shuts down SpyCam rather than looping indefinitely.
 - **YOLO model weights:** `yolov8n.pt` is not bundled in the repository and requires a local weight file or network download on first Ultralytics load.

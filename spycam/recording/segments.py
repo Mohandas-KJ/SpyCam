@@ -99,10 +99,11 @@ class SegmentManager:
 
             start_timestamp = time()
 
-            filename_timestamp = datetime.fromtimestamp(
-                start_timestamp,
-                tz=timezone.utc,
-            ).strftime("%Y%m%d_%H%M%S_%f")
+            filename_timestamp = (
+                datetime.fromtimestamp(start_timestamp)
+                .astimezone()
+                .strftime("%Y%m%d_%H%M%S_%f")
+            )
 
             file_path = (
                 self.recordings_directory

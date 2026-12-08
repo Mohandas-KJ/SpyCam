@@ -155,6 +155,7 @@ class SpyCamRuntime:
                         database=self.database,
                         fps=self.camera_manager.actual_fps,
                         should_record=lambda: self.event_manager.is_detection_active,
+                        force_landscape=self.settings.recording.force_landscape,
                     )
 
                 # 5. Person detector & worker
@@ -186,6 +187,8 @@ class SpyCamRuntime:
                         security=self.streaming_security,
                         allow_remote=self.allow_remote,
                         status_provider=self.get_status,
+                        database=self.database,
+                        recordings_directory=self.storage_manager.recordings_directory,
                     )
 
                 # 7. Start workers and server

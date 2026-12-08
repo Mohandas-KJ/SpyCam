@@ -53,7 +53,11 @@ def _load_cli_settings(config: Path | None) -> Settings:
 def _format_timestamp(ts: float | None) -> str:
     if ts is None:
         return "-"
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return (
+        datetime.fromtimestamp(ts)
+        .astimezone()
+        .strftime("%Y-%m-%d %H:%M:%S %Z")
+    )
 
 
 def _is_pid_running(pid: int) -> bool:
@@ -403,9 +407,14 @@ def recordings(
             if row["file_size_bytes"] is not None
             else "-"
         )
+        dims = (
+            f"{row['width']}x{row['height']}"
+            if row.get("width") and row.get("height")
+            else "-"
+        )
         typer.echo(
             f"[{row['id']}] {row['status']} | {_format_timestamp(row['start_time'])} | "
-            f"{size_mb} | {row['file_path']}"
+            f"{dims} | {size_mb} | {row['file_path']}"
         )
 
 

@@ -7,7 +7,7 @@ camera:
   device: 0
   resolution: "1280x720"
   fps: 30
-  rotate: 90  # 0, 90, 180, or 270 degrees clockwise (90 rotates portrait right to landscape)
+  rotate: 0  # 0, 90, 180, or 270 degrees clockwise
 
 
 # Person detection configuration
@@ -24,6 +24,7 @@ recording:
   enabled: true
   segment_seconds: 900
   post_detection_seconds: 180
+  force_landscape: true
 
 
 # Storage configuration

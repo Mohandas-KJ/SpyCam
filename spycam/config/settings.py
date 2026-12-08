@@ -71,6 +71,7 @@ class RecordingSettings(BaseSettings):
     enabled: bool = True
     segment_seconds: int = Field(default=900, ge=1)
     post_detection_seconds: int = Field(default=180, ge=0)
+    force_landscape: bool = True
 
 
 class StorageSettings(BaseSettings):

@@ -2,22 +2,28 @@
 SpyCam - Streaming & Web Interface Routes
 
 Defines:
-- GET  /       : Web UI (password login prompt when unauthenticated; live MJPEG view when authenticated)
-- POST /login  : Verifies web password against system credential store and sets HttpOnly session cookie
-- POST /logout : Clears session cookie
-- GET  /stream : Authenticated MJPEG video stream consumed from FrameHub
+- GET  /                         : Web UI (login prompt or live MJPEG + recordings player)
+- POST /login                    : Verifies password against system credential store
+- POST /logout                   : Clears session cookie
+- GET  /stream                   : Authenticated MJPEG video stream consumed from FrameHub
+- GET  /api/recordings           : Authenticated list of recent recording segments
+- GET  /recordings/{id}/video    : Authenticated MP4 file playback endpoint
 """
 
 from collections.abc import Iterator
+from datetime import datetime
 import logging
+from pathlib import Path
 from threading import Event
+from typing import Any
 
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from spycam.camera.frames import FrameHub
+from spycam.storage.database import DatabaseManager
 from spycam.streaming.security import (
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
@@ -47,14 +53,16 @@ _WEB_UI_HTML = """<!DOCTYPE html>
     body {
       margin: 0; font-family: system-ui, -apple-system, sans-serif;
       background: #0f1117; color: #e5e7eb; min-height: 100vh;
-      display: flex; align-items: center; justify-content: center;
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+      box-sizing: border-box;
     }
     .card {
       background: #181b23; border: 1px solid #2a303c; border-radius: 12px;
-      padding: 24px; width: min(92vw, 960px); box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+      padding: 24px; width: min(94vw, 980px); box-shadow: 0 12px 32px rgba(0,0,0,0.4);
     }
     .login-box { max-width: 380px; }
     h1 { margin: 0 0 8px; font-size: 1.35rem; }
+    h2 { margin: 20px 0 10px; font-size: 1.05rem; color: #cbd5e1; }
     p { margin: 0 0 16px; color: #9ca3af; font-size: 0.92rem; }
     label { display: block; margin-bottom: 6px; font-size: 0.88rem; color: #cbd5e1; }
     input[type="password"] {
@@ -64,14 +72,24 @@ _WEB_UI_HTML = """<!DOCTYPE html>
     }
     button {
       background: #2563eb; color: #fff; border: 0; border-radius: 8px;
-      padding: 10px 16px; font-size: 0.95rem; font-weight: 600; cursor: pointer;
+      padding: 9px 14px; font-size: 0.9rem; font-weight: 600; cursor: pointer;
     }
     button:hover { background: #1d4ed8; }
     button.secondary { background: #374151; }
     button.secondary:hover { background: #4b5563; }
     .error { color: #f87171; margin-top: 10px; min-height: 1.2em; font-size: 0.9rem; }
-    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-    img.stream { width: 100%; height: auto; border-radius: 8px; background: #000; display: block; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 12px; }
+    img.stream, video.player {
+      max-width: 100%; max-height: 75vh; width: auto; height: auto;
+      margin: 0 auto; border-radius: 8px; background: #000; display: block; object-fit: contain;
+    }
+    .rec-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+    .rec-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 12px; border-radius: 8px; background: #11141b; border: 1px solid #262c38;
+      font-size: 0.88rem;
+    }
+    .rec-meta { color: #9ca3af; font-size: 0.82rem; }
   </style>
 </head>
 <body>
@@ -136,12 +154,61 @@ def _render_stream_page() -> str:
         <button id="logout-btn" class="secondary" type="button">Log Out</button>
       </div>
       <img class="stream" src="/stream" alt="SpyCam live video feed" />
+
+      <div id="recordings-section" style="margin-top:20px;">
+        <div class="header" style="margin-bottom:8px;">
+          <h2 style="margin:0;">Saved Recordings</h2>
+          <button id="refresh-rec-btn" class="secondary" type="button">Refresh</button>
+        </div>
+        <video id="rec-player" class="player" controls playsinline style="display:none; margin-bottom:12px;"></video>
+        <ul id="rec-list" class="rec-list"></ul>
+      </div>
     </div>
     <script>
       document.getElementById("logout-btn").addEventListener("click", async () => {
         await fetch("/logout", { method: "POST" });
         window.location.reload();
       });
+
+      async function loadRecordings() {
+        const list = document.getElementById("rec-list");
+        const player = document.getElementById("rec-player");
+        try {
+          const res = await fetch("/api/recordings");
+          if (!res.ok) { list.innerHTML = ""; return; }
+          const items = await res.json();
+          if (!items.length) {
+            list.innerHTML = '<li class="rec-item"><span class="rec-meta">No saved recordings yet.</span></li>';
+            return;
+          }
+          list.innerHTML = "";
+          for (const item of items) {
+            const li = document.createElement("li");
+            li.className = "rec-item";
+            const info = document.createElement("div");
+            const dims = (item.width && item.height) ? ` · ${item.width}x${item.height}` : "";
+            const mb = item.file_size_bytes ? ` · ${(item.file_size_bytes / (1024 * 1024)).toFixed(2)} MiB` : "";
+            info.innerHTML = `<strong>${item.filename}</strong><div class="rec-meta">${item.started_at} · ${item.status}${dims}${mb}</div>`;
+            li.appendChild(info);
+            if (item.playable) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.textContent = "Play";
+              btn.addEventListener("click", () => {
+                player.src = `/recordings/${item.id}/video`;
+                player.style.display = "block";
+                player.play().catch(() => {});
+              });
+              li.appendChild(btn);
+            }
+            list.appendChild(li);
+          }
+        } catch (_err) {
+          list.innerHTML = "";
+        }
+      }
+      document.getElementById("refresh-rec-btn").addEventListener("click", loadRecordings);
+      loadRecordings();
     </script>
     """
     return _WEB_UI_HTML.replace("__BODY__", body)
@@ -154,11 +221,17 @@ class StreamingRoutes:
         self,
         frame_hub: FrameHub,
         security: StreamingSecurity,
+        database: DatabaseManager | None = None,
+        recordings_directory: Path | None = None,
         stop_event: Event | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.frame_hub = frame_hub
         self.security = security
+        self.database = database
+        self.recordings_directory = (
+            recordings_directory.resolve() if recordings_directory is not None else None
+        )
         self.stop_event = stop_event or Event()
         self.logger = logger or get_logger("streaming.routes")
 
@@ -166,7 +239,7 @@ class StreamingRoutes:
         self._register_routes()
 
     def _register_routes(self) -> None:
-        """Register web UI, login/logout, and MJPEG streaming endpoints."""
+        """Register web UI, login/logout, recordings, and MJPEG streaming endpoints."""
         self.router.add_api_route(
             "/",
             self.index_page,
@@ -193,6 +266,20 @@ class StreamingRoutes:
             response_class=StreamingResponse,
             dependencies=[Depends(self.security.require_auth)],
             name="live_video_stream",
+        )
+        self.router.add_api_route(
+            "/api/recordings",
+            self.list_recordings,
+            methods=["GET"],
+            dependencies=[Depends(self.security.require_auth)],
+            name="list_recordings",
+        )
+        self.router.add_api_route(
+            "/recordings/{segment_id}/video",
+            self.get_recording_video,
+            methods=["GET"],
+            dependencies=[Depends(self.security.require_auth)],
+            name="play_recording_video",
         )
 
     async def index_page(self, request: Request) -> HTMLResponse:
@@ -242,6 +329,60 @@ class StreamingRoutes:
         response = JSONResponse({"status": "logged_out"})
         response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
         return response
+
+    async def list_recordings(self) -> list[dict[str, Any]]:
+        """Return recent recording segments metadata for authenticated clients."""
+        if self.database is None:
+            return []
+
+        rows = self.database.get_recording_segments(limit=25)
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            file_path = Path(row["file_path"])
+            playable = row["status"] == "completed" and file_path.is_file()
+            started_at = (
+                datetime.fromtimestamp(row["start_time"])
+                .astimezone()
+                .strftime("%Y-%m-%d %H:%M:%S")
+            )
+            items.append(
+                {
+                    "id": row["id"],
+                    "filename": file_path.name,
+                    "status": row["status"],
+                    "started_at": started_at,
+                    "file_size_bytes": row["file_size_bytes"],
+                    "width": row.get("width"),
+                    "height": row.get("height"),
+                    "playable": playable,
+                }
+            )
+        return items
+
+    async def get_recording_video(self, segment_id: int) -> FileResponse:
+        """Serve a completed recording MP4 securely for in-browser playback."""
+        if self.database is None:
+            raise HTTPException(status_code=404, detail="Recordings database unavailable.")
+
+        row = self.database.get_recording_segment(segment_id)
+        if row is None or row["status"] != "completed":
+            raise HTTPException(status_code=404, detail="Recording not found.")
+
+        file_path = Path(row["file_path"]).resolve()
+        if (
+            self.recordings_directory is not None
+            and not file_path.is_relative_to(self.recordings_directory)
+        ):
+            raise HTTPException(status_code=403, detail="Invalid recording path.")
+
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Recording file missing.")
+
+        return FileResponse(
+            path=file_path,
+            media_type="video/mp4",
+            filename=file_path.name,
+        )
 
     def _generate_frames(self) -> Iterator[bytes]:
         """
@@ -324,6 +465,8 @@ class StreamingRoutes:
 def create_streaming_router(
     frame_hub: FrameHub,
     security: StreamingSecurity,
+    database: DatabaseManager | None = None,
+    recordings_directory: Path | None = None,
     stop_event: Event | None = None,
     logger: logging.Logger | None = None,
 ) -> APIRouter:
@@ -331,6 +474,8 @@ def create_streaming_router(
     routes = StreamingRoutes(
         frame_hub=frame_hub,
         security=security,
+        database=database,
+        recordings_directory=recordings_directory,
         stop_event=stop_event,
         logger=logger,
     )

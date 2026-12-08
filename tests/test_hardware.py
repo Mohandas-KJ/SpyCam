@@ -78,6 +78,7 @@ class TestHardwareWebcam(unittest.TestCase):
             cap.release()
             self.assertTrue(ok)
             self.assertEqual(frame.shape[:2], (720, 1280))
+            self.assertGreater(float(frame.mean()), 5.0)
 
 
 if __name__ == "__main__":

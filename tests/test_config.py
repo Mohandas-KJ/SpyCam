@@ -28,7 +28,7 @@ class TestConfigSettings(unittest.TestCase):
         settings = load_settings(repo_config)
         self.assertTrue(settings.recording.enabled)
         self.assertTrue(settings.detection.enabled)
-        self.assertEqual(settings.camera.rotate, 90)
+        self.assertEqual(settings.camera.rotate, 0)
         self.assertEqual(settings.streaming.host, "0.0.0.0")
         self.assertEqual(settings.recording.post_detection_seconds, 180)
 

@@ -9,6 +9,7 @@ import numpy as np
 
 from spycam.camera.frames import FrameHub
 from spycam.config.settings import StreamingSettings
+from spycam.storage.database import DatabaseManager
 from spycam.streaming.credentials import WebCredentialStore
 from spycam.streaming.security import StreamingSecurity
 from spycam.streaming.server import StreamingServer, StreamingServerError
@@ -94,6 +95,14 @@ class TestStreamingServer(unittest.TestCase):
             store = WebCredentialStore(Path(tmp) / "web_credentials.json")
             store.set_password("SuperSecretWebPass1!")
 
+            db = DatabaseManager(Path(tmp) / "spycam.db")
+            rec_dir = Path(tmp) / "recordings"
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            mp4_file = rec_dir / "spycam_test.mp4"
+            mp4_file.write_bytes(b"fake-mp4-data")
+            seg_id = db.create_recording_segment(mp4_file, width=1280, height=720)
+            db.complete_recording_segment(seg_id, file_size_bytes=len(b"fake-mp4-data"))
+
             hub = FrameHub()
             security = StreamingSecurity(credential_store=store)
             server = StreamingServer(
@@ -101,20 +110,23 @@ class TestStreamingServer(unittest.TestCase):
                 frame_hub=hub,
                 security=security,
                 allow_remote=True,
+                database=db,
+                recordings_directory=rec_dir,
             )
             client = TestClient(server.app)
 
-            # Unauthenticated GET / returns login prompt
+            # Unauthenticated GET / returns login prompt; recordings API rejects 401
             login_page = client.get("/")
             self.assertEqual(login_page.status_code, 200)
             self.assertIn("SpyCam Web Access", login_page.text)
             self.assertEqual(client.get("/stream").status_code, 401)
+            self.assertEqual(client.get("/api/recordings").status_code, 401)
 
             # Wrong password fails with 401
             bad_login = client.post("/login", json={"password": "wrong"})
             self.assertEqual(bad_login.status_code, 401)
 
-            # Valid password succeeds, sets cookie, unlocks / and /stream
+            # Valid password succeeds, sets cookie, unlocks /, /api/recordings, and /stream
             good_login = client.post("/login", json={"password": "SuperSecretWebPass1!"})
             self.assertEqual(good_login.status_code, 200)
             self.assertIn("spycam_session", good_login.cookies)
@@ -122,6 +134,16 @@ class TestStreamingServer(unittest.TestCase):
             dashboard = client.get("/")
             self.assertEqual(dashboard.status_code, 200)
             self.assertIn("SpyCam Live Stream", dashboard.text)
+
+            rec_list = client.get("/api/recordings")
+            self.assertEqual(rec_list.status_code, 200)
+            self.assertEqual(len(rec_list.json()), 1)
+            self.assertEqual(rec_list.json()[0]["width"], 1280)
+            self.assertTrue(rec_list.json()[0]["playable"])
+
+            video_resp = client.get(f"/recordings/{seg_id}/video")
+            self.assertEqual(video_resp.status_code, 200)
+            self.assertEqual(video_resp.content, b"fake-mp4-data")
 
             def publish_and_close() -> None:
                 frame = np.full((32, 32, 3), 180, dtype=np.uint8)

@@ -15,7 +15,7 @@ Configuration is validated by Pydantic (`spycam/config/settings.py`) with `extra
 - `device` (`int >= 0`, default `0`): V4L2 camera index.
 - `resolution` (`"WIDTHxHEIGHT"`, default `"1280x720"`): Requested capture dimensions.
 - `fps` (`1..120`, default `30`): Requested capture frame rate. `VideoRecorder` uses the camera's negotiated `actual_fps`.
-- `rotate` (`0 | 90 | 180 | 270`, default `0`, `90` in `config.yaml`): Clockwise rotation applied before detection, streaming, and MP4 recording (`90` rotates portrait frames right into landscape).
+- `rotate` (`0 | 90 | 180 | 270`, default `0`): Clockwise rotation applied before detection, streaming, and MP4 recording (`90` rotates clockwise, `270` rotates 90° counter-clockwise/left).
 
 ### `detection`
 - `enabled` (`bool`, default `true`): Enables YOLO person detection. Must be `true` if `recording.enabled` is `true`.
@@ -28,6 +28,7 @@ Configuration is validated by Pydantic (`spycam/config/settings.py`) with `extra
 - `enabled` (`bool`, default `true`): Enables detection-triggered MP4 recording.
 - `segment_seconds` (`int >= 1`, default `900`): Maximum duration of a single MP4 segment before rotation.
 - `post_detection_seconds` (`int >= 0`, default `180`): Seconds to keep recording after the most recent person detection.
+- `force_landscape` (`bool`, default `true`): Automatically rotates portrait frames (`height > width`) 90° clockwise before saving MP4 segments so recordings remain landscape.
 
 ### `storage`
 - `directory` (`Path`, default `"~/SpyCam"`): Base directory for `recordings/`, `logs/`, `spycam.db`, and `runtime.json`.

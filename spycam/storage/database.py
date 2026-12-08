@@ -74,12 +74,16 @@ class DatabaseManager:
                             start_time REAL NOT NULL,
                             end_time REAL,
                             file_size_bytes INTEGER,
+                            width INTEGER,
+                            height INTEGER,
                             status TEXT NOT NULL DEFAULT 'recording'
                                 CHECK(status IN ('recording', 'completed', 'failed')),
                             created_at REAL NOT NULL
                         )
                         """
                     )
+
+                    self._ensure_recording_dimension_columns(connection)
 
                     connection.execute(
                         """
@@ -138,6 +142,19 @@ class DatabaseManager:
             ) from exc
 
     @staticmethod
+    def _ensure_recording_dimension_columns(connection: sqlite3.Connection) -> None:
+        """Add width/height columns to existing recording_segments tables if missing."""
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(recording_segments)").fetchall()
+        }
+        for column_name in ("width", "height"):
+            if column_name not in columns:
+                connection.execute(
+                    f"ALTER TABLE recording_segments ADD COLUMN {column_name} INTEGER"
+                )
+
+    @staticmethod
     def _ensure_detection_bbox_columns(connection: sqlite3.Connection) -> None:
         """Add bounding-box columns to existing detection_events tables if missing."""
         columns = {
@@ -154,6 +171,8 @@ class DatabaseManager:
         self,
         file_path: Path | str,
         start_time: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
     ) -> int:
         """
         Register a new recording segment.
@@ -170,10 +189,10 @@ class DatabaseManager:
                     cursor = connection.execute(
                         """
                         INSERT INTO recording_segments
-                        (file_path, start_time, created_at)
-                        VALUES (?, ?, ?)
+                        (file_path, start_time, width, height, created_at)
+                        VALUES (?, ?, ?, ?, ?)
                         """,
-                        (str(file_path), timestamp, time()),
+                        (str(file_path), timestamp, width, height, time()),
                     )
 
                     return int(cursor.lastrowid)
@@ -356,6 +375,23 @@ class DatabaseManager:
         except sqlite3.Error as exc:
             raise DatabaseError(
                 f"Unable to store detection event: {exc}"
+            ) from exc
+
+    def get_recording_segment(
+        self,
+        segment_id: int,
+    ) -> dict[str, Any] | None:
+        """Retrieve a single recording segment by ID."""
+        try:
+            with closing(self._connect()) as connection:
+                row = connection.execute(
+                    "SELECT * FROM recording_segments WHERE id = ?",
+                    (segment_id,),
+                ).fetchone()
+                return dict(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to retrieve recording segment {segment_id}: {exc}"
             ) from exc
 
     def get_recording_segments(

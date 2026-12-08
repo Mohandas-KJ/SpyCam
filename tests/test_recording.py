@@ -1,6 +1,9 @@
 """Unit and integration tests for detection-triggered VideoRecorder."""
 
 from pathlib import Path
+import shutil
+import signal
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import sleep
@@ -85,6 +88,8 @@ class TestVideoRecorder(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             row = rows[0]
             self.assertEqual(row["status"], "completed")
+            self.assertEqual(row["width"], 160)
+            self.assertEqual(row["height"], 120)
             self.assertGreater(row["file_size_bytes"], 0)
 
             mp4_path = Path(row["file_path"])
@@ -155,6 +160,7 @@ class TestVideoRecorder(unittest.TestCase):
                     storage_manager=storage,
                     database=db,
                     fps=10.0,
+                    prefer_ffmpeg=False,
                     queue_maxsize=2,
                 )
                 recorder.start()
@@ -182,6 +188,135 @@ class TestVideoRecorder(unittest.TestCase):
             rows = db.get_recording_segments()
             self.assertGreaterEqual(len(rows), 1)
             self.assertTrue(any(r["status"] == "failed" for r in rows))
+
+    def test_force_landscape_rotates_portrait_frame_before_saving(self) -> None:
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            storage = StorageManager(
+                StorageSettings(directory=base, minimum_free_space_gb=0.0)
+            )
+            storage.initialize()
+            db = DatabaseManager(base / "spycam.db")
+            segments = SegmentManager(storage.recordings_directory, segment_seconds=60)
+            hub = FrameHub()
+
+            recorder = VideoRecorder(
+                frame_hub=hub,
+                segment_manager=segments,
+                storage_manager=storage,
+                database=db,
+                fps=10.0,
+                force_landscape=True,
+            )
+            recorder.start()
+            for _ in range(5):
+                # Portrait 120x160 (width=120, height=160)
+                hub.publish(make_color_frame(width=120, height=160))
+                sleep(0.02)
+            recorder.stop()
+            hub.close()
+
+            rows = db.get_recording_segments()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status"], "completed")
+            self.assertEqual(rows[0]["width"], 160)
+            self.assertEqual(rows[0]["height"], 120)
+
+            cap = cv2.VideoCapture(rows[0]["file_path"])
+            ok, f = cap.read()
+            cap.release()
+            self.assertTrue(ok)
+            self.assertEqual(f.shape, (120, 160, 3))
+
+    def test_ffmpeg_writer_uses_new_session_and_produces_non_black_h264_mp4(self) -> None:
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            storage = StorageManager(
+                StorageSettings(directory=base, minimum_free_space_gb=0.0)
+            )
+            storage.initialize()
+            db = DatabaseManager(base / "spycam.db")
+            segments = SegmentManager(storage.recordings_directory, segment_seconds=60)
+            hub = FrameHub()
+
+            recorder = VideoRecorder(
+                frame_hub=hub,
+                segment_manager=segments,
+                storage_manager=storage,
+                database=db,
+                fps=10.0,
+                prefer_ffmpeg=True,
+            )
+            recorder.start()
+
+            for i in range(10):
+                hub.publish(make_color_frame(width=160, height=120, color=80 + i * 5))
+                sleep(0.02)
+
+            for _ in range(50):
+                if recorder.is_segment_active:
+                    break
+                sleep(0.01)
+
+            # Verify child ffmpeg is isolated in its own session (not killed by terminal SIGINT)
+            proc = getattr(recorder._writer, "_process", None)
+            self.assertIsNotNone(proc)
+            import os
+            self.assertNotEqual(os.getsid(proc.pid), os.getsid(os.getpid()))
+
+            recorder.stop()
+            hub.close()
+
+            rows = db.get_recording_segments()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status"], "completed")
+            self.assertGreater(rows[0]["file_size_bytes"], 0)
+
+            cap = cv2.VideoCapture(rows[0]["file_path"])
+            ok, read_frame = cap.read()
+            cap.release()
+            self.assertTrue(ok)
+            self.assertGreater(float(read_frame.mean()), 20.0)
+
+            codec = subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_name",
+                    "-of",
+                    "csv=p=0",
+                    rows[0]["file_path"],
+                ],
+                text=True,
+            ).strip()
+            self.assertIn(codec, ("vp9", "h264"))
+
+            if shutil.which("cvlc") is not None:
+                vlc_res = subprocess.run(
+                    [
+                        "cvlc",
+                        "-vv",
+                        "--intf",
+                        "dummy",
+                        "--vout",
+                        "dummy",
+                        "--aout",
+                        "dummy",
+                        "--play-and-exit",
+                        rows[0]["file_path"],
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertIn("Received first picture", vlc_res.stderr + vlc_res.stdout)
 
 
 if __name__ == "__main__":

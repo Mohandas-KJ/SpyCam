@@ -9,6 +9,7 @@ requires explicit opt-in and external TLS/firewall protections.
 from collections.abc import Callable
 import ipaddress
 import logging
+from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from typing import Any
@@ -18,6 +19,7 @@ from fastapi import FastAPI
 
 from spycam.camera.frames import FrameHub
 from spycam.config.settings import StreamingSettings
+from spycam.storage.database import DatabaseManager
 from spycam.streaming.routes import create_streaming_router
 from spycam.streaming.security import StreamingSecurity
 from spycam.utils.logger import get_logger
@@ -37,6 +39,8 @@ class StreamingServer:
         security: StreamingSecurity,
         allow_remote: bool = False,
         status_provider: Callable[[], dict[str, Any]] | None = None,
+        database: DatabaseManager | None = None,
+        recordings_directory: Path | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.settings = settings
@@ -44,6 +48,8 @@ class StreamingServer:
         self.security = security
         self.allow_remote = allow_remote
         self.status_provider = status_provider
+        self.database = database
+        self.recordings_directory = recordings_directory
         self.logger = logger or get_logger("streaming.server")
 
         self._stop_event = Event()
@@ -97,6 +103,8 @@ class StreamingServer:
             create_streaming_router(
                 frame_hub=self.frame_hub,
                 security=self.security,
+                database=self.database,
+                recordings_directory=self.recordings_directory,
                 stop_event=self._stop_event,
                 logger=self.logger,
             )
