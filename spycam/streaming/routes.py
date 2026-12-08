@@ -1,14 +1,14 @@
-
 """
 SpyCam - Streaming Routes
 
 Defines authenticated HTTP endpoints for live MJPEG video streaming.
-Frames are consumed from the shared FrameHub; this module never
-opens or directly controls the physical camera.
+Each client consumes latest frames via its own bounded FrameHub
+subscription; this module never accesses the physical camera directly.
 """
 
-import logging
 from collections.abc import Iterator
+import logging
+from threading import Event
 
 import cv2
 from fastapi import APIRouter, Depends
@@ -30,62 +30,61 @@ class StreamingRoutes:
         self,
         frame_hub: FrameHub,
         security: StreamingSecurity,
+        stop_event: Event | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.frame_hub = frame_hub
         self.security = security
+        self.stop_event = stop_event or Event()
         self.logger = logger or get_logger("streaming.routes")
 
         self.router = APIRouter()
-
         self._register_routes()
 
     def _register_routes(self) -> None:
         """Register the streaming endpoints."""
-
         self.router.add_api_route(
             "/stream",
             self.stream_video,
             methods=["GET"],
             response_class=StreamingResponse,
-            dependencies=[
-                Depends(self.security.require_auth)
-            ],
+            dependencies=[Depends(self.security.require_auth)],
             name="live_video_stream",
         )
 
     def _generate_frames(self) -> Iterator[bytes]:
         """
-        Generate multipart MJPEG frames from the shared FrameHub.
+        Generate multipart MJPEG frames from a per-client FrameHub subscription.
 
-        Each connected client maintains its own frame ID.
-        Only newly published frames are sent to that client.
+        Uses maxsize=1, drop_oldest=True so slow clients never accumulate
+        an unbounded backlog or stall other consumers.
         """
+        if self.frame_hub.is_closed or self.stop_event.is_set():
+            return
 
-        last_frame_id = 0
-
+        subscription = self.frame_hub.subscribe(
+            consumer_name="streaming",
+            maxsize=1,
+            drop_oldest=True,
+        )
         self.logger.info("A video stream client connected.")
 
         try:
-            while not self.frame_hub.is_closed:
-                result = self.frame_hub.wait_for_new_frame(
-                    last_frame_id=last_frame_id,
-                    timeout=5.0,
-                )
-
-                if result is None:
+            while (
+                not self.frame_hub.is_closed
+                and not subscription.is_closed
+                and not self.stop_event.is_set()
+            ):
+                item = subscription.get(timeout=0.5)
+                if item is None:
                     continue
 
-                frame_id, frame = result
-                last_frame_id = frame_id
+                frame_id, frame = item
 
                 success, encoded_frame = cv2.imencode(
                     ".jpg",
                     frame,
-                    [
-                        cv2.IMWRITE_JPEG_QUALITY,
-                        JPEG_QUALITY,
-                    ],
+                    [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY],
                 )
 
                 if not success:
@@ -105,30 +104,24 @@ class StreamingRoutes:
                 ).encode("utf-8") + jpeg_bytes + b"\r\n"
 
         except GeneratorExit:
-            self.logger.info(
-                "Video stream client disconnected."
-            )
+            self.logger.info("Video stream client disconnected.")
             raise
 
         except Exception:
-            self.logger.exception(
-                "An error occurred during video streaming."
-            )
+            self.logger.exception("An error occurred during video streaming.")
             raise
 
         finally:
+            subscription.unsubscribe()
             self.logger.info("Video stream generator stopped.")
 
     async def stream_video(self) -> StreamingResponse:
         """Return the authenticated live MJPEG video stream."""
-
         self.logger.info("Starting MJPEG video response.")
 
         return StreamingResponse(
             self._generate_frames(),
-            media_type=(
-                f"multipart/x-mixed-replace; boundary={STREAM_BOUNDARY}"
-            ),
+            media_type=f"multipart/x-mixed-replace; boundary={STREAM_BOUNDARY}",
             headers={
                 "Cache-Control": "no-store, no-cache, must-revalidate",
                 "Pragma": "no-cache",
@@ -140,19 +133,14 @@ class StreamingRoutes:
 def create_streaming_router(
     frame_hub: FrameHub,
     security: StreamingSecurity,
+    stop_event: Event | None = None,
     logger: logging.Logger | None = None,
 ) -> APIRouter:
-    """
-    Create and return SpyCam's streaming APIRouter.
-
-    This factory allows the main application to inject
-    the shared FrameHub and authentication component.
-    """
-
+    """Create and return SpyCam's streaming APIRouter."""
     routes = StreamingRoutes(
         frame_hub=frame_hub,
         security=security,
+        stop_event=stop_event,
         logger=logger,
     )
-
     return routes.router

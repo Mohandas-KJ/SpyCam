@@ -10,9 +10,13 @@ import logging
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from spycam.config.settings import StorageSettings
 from spycam.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from spycam.storage.database import DatabaseManager
 
 
 class StorageError(Exception):
@@ -89,13 +93,19 @@ class StorageManager:
                 f"Required minimum: {minimum:.2f} GiB."
             )
 
-    def cleanup_old_recordings(self) -> int:
+    def cleanup_old_recordings(
+        self,
+        database: "DatabaseManager | None" = None,
+    ) -> int:
         """
-        Delete recordings older than the configured retention period.
+        Delete SpyCam MP4 recordings older than the configured retention period.
 
-        Only regular files inside the managed recordings directory
-        are considered. Symbolic links and files outside that directory
-        are never followed or deleted.
+        Only regular `.mp4` files named `spycam_*.mp4` inside the managed
+        recordings directory are considered. Symbolic links and files outside
+        that directory are never followed or deleted.
+
+        If `database` is provided, deleted file paths are also removed from
+        `recording_segments` (leaving detection events intact with NULL segment_id).
 
         A retention period of zero disables automatic deletion.
 
@@ -114,18 +124,29 @@ class StorageManager:
         if not self.recordings_directory.is_dir():
             return 0
 
+        recordings_root = self.recordings_directory.resolve()
         cutoff = datetime.now(timezone.utc) - timedelta(
             days=retention_days
         )
 
-        deleted_count = 0
+        deleted_paths: list[Path] = []
 
         try:
             for file_path in self.recordings_directory.rglob("*"):
                 if file_path.is_symlink() or not file_path.is_file():
                     continue
 
+                if (
+                    file_path.suffix.lower() != ".mp4"
+                    or not file_path.name.startswith("spycam_")
+                ):
+                    continue
+
                 try:
+                    resolved_file = file_path.resolve()
+                    if not resolved_file.is_relative_to(recordings_root):
+                        continue
+
                     modified_at = datetime.fromtimestamp(
                         file_path.stat().st_mtime,
                         tz=timezone.utc,
@@ -133,7 +154,7 @@ class StorageManager:
 
                     if modified_at < cutoff:
                         file_path.unlink()
-                        deleted_count += 1
+                        deleted_paths.append(file_path)
 
                         self.logger.info(
                             "Deleted expired recording: %s",
@@ -146,6 +167,9 @@ class StorageManager:
                         file_path,
                         exc,
                     )
+
+            if database is not None and deleted_paths:
+                database.delete_recording_segments_by_paths(deleted_paths)
 
             # Remove empty directories left behind by deleted recordings.
             directories = sorted(
@@ -166,10 +190,10 @@ class StorageManager:
 
             self.logger.info(
                 "Retention cleanup completed. Files deleted: %s",
-                deleted_count,
+                len(deleted_paths),
             )
 
-            return deleted_count
+            return len(deleted_paths)
 
         except OSError as exc:
             raise StorageError(

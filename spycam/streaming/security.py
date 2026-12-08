@@ -1,4 +1,3 @@
-
 """
 SpyCam - Streaming Security
 
@@ -11,11 +10,8 @@ import logging
 import os
 import secrets
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import (
-    HTTPAuthorizationCredentials,
-    HTTPBearer,
-)
+from fastapi import HTTPException, Request, status
+from fastapi.security import HTTPBearer
 
 from spycam.utils.logger import get_logger
 
@@ -29,71 +25,61 @@ class StreamingSecurity:
 
     def __init__(
         self,
+        token: str | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.logger = logger or get_logger("streaming.security")
+        self._bearer_scheme = HTTPBearer(auto_error=False)
 
-        self._bearer_scheme = HTTPBearer(
-            auto_error=False,
+        raw_token = (
+            token
+            if token is not None
+            else os.environ.get(TOKEN_ENVIRONMENT_VARIABLE)
         )
+        self._access_token = raw_token.strip() if raw_token else None
 
-        self._access_token = os.environ.get(
-            TOKEN_ENVIRONMENT_VARIABLE
-        )
-
-        if self._access_token:
+        if self._access_token is not None:
             if len(self._access_token) < MINIMUM_TOKEN_LENGTH:
                 raise ValueError(
                     f"{TOKEN_ENVIRONMENT_VARIABLE} must contain "
                     f"at least {MINIMUM_TOKEN_LENGTH} characters."
                 )
-
-            self.logger.info(
-                "Streaming authentication configured."
-            )
+            self.logger.info("Streaming authentication configured.")
         else:
             self.logger.warning(
                 "Streaming access token is not configured. "
                 "Protected requests will be rejected."
             )
 
+    @property
+    def is_configured(self) -> bool:
+        """Return True if a valid-length access token is configured."""
+        return self._access_token is not None
+
     def verify_token(self, token: str) -> bool:
         """
-        Compare a supplied token against the configured token.
-
-        Uses constant-time comparison to reduce timing-based
-        token comparison attacks.
+        Compare a supplied token against the configured token using
+        constant-time comparison.
         """
-
         if not self._access_token or not token:
             return False
 
-        return secrets.compare_digest(
-            self._access_token,
-            token,
-        )
+        return secrets.compare_digest(self._access_token, token)
 
-    async def require_auth(
-        self,
-        credentials: HTTPAuthorizationCredentials | None = Depends(
-            HTTPBearer(auto_error=False)
-        ),
-    ) -> str:
+    async def require_auth(self, request: Request) -> str:
         """
         FastAPI dependency that requires valid bearer authentication.
 
-        Returns:
-            The authenticated identity label.
-
         Raises:
-            HTTPException: If authentication is unavailable or invalid.
+            HTTPException: 503 if token is unconfigured, 401 if invalid/missing.
         """
-
         if not self._access_token:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Streaming authentication is not configured.",
             )
+
+        credentials = await self._bearer_scheme(request)
 
         if (
             credentials is None

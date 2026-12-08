@@ -246,6 +246,59 @@ class DatabaseManager:
                 f"Unable to update recording status: {exc}"
             ) from exc
 
+    def fail_stale_active_segments(self) -> int:
+        """
+        Mark any segments still in 'recording' status as 'failed'.
+
+        Useful on application startup to recover from prior unclean exits.
+        """
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    cursor = connection.execute(
+                        """
+                        UPDATE recording_segments
+                        SET status = 'failed',
+                            end_time = COALESCE(end_time, ?)
+                        WHERE status = 'recording'
+                        """,
+                        (time(),),
+                    )
+                    return int(cursor.rowcount)
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to recover stale recording segments: {exc}"
+            ) from exc
+
+    def delete_recording_segments_by_paths(
+        self,
+        file_paths: list[Path | str],
+    ) -> int:
+        """
+        Delete recording segment metadata rows matching the given file paths.
+
+        Detection events linked to deleted segments have segment_id set to NULL
+        via the ON DELETE SET NULL foreign key constraint.
+        """
+        if not file_paths:
+            return 0
+
+        normalized = [str(path) for path in file_paths]
+        placeholders = ", ".join("?" for _ in normalized)
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    cursor = connection.execute(
+                        f"DELETE FROM recording_segments WHERE file_path IN ({placeholders})",
+                        normalized,
+                    )
+                    return int(cursor.rowcount)
+        except sqlite3.Error as exc:
+            raise DatabaseError(
+                f"Unable to delete expired recording metadata: {exc}"
+            ) from exc
+
     def add_detection_event(
         self,
         confidence: float,
