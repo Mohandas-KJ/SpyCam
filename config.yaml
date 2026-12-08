@@ -1,5 +1,3 @@
-# SpyCam Configuration
-
 # ==========================================
 # SpyCam - Application Configuration
 # ==========================================
@@ -7,8 +5,8 @@
 # Camera configuration
 camera:
   device: 0
-  resolution: "1920x1080"
-  fps: 60
+  resolution: "1280x720"
+  fps: 30
 
 
 # Person detection configuration
@@ -17,12 +15,12 @@ detection:
   model: "yolov8n.pt"
   confidence: 0.65
   sample_fps: 5
+  cooldown_seconds: 5.0
 
 
-# Continuous recording configuration
+# Detection-triggered recording configuration
 recording:
   enabled: true
-  continuous: true
   segment_seconds: 900
   post_detection_seconds: 180
 
@@ -34,12 +32,8 @@ storage:
   minimum_free_space_gb: 2.0
 
 
-# Remote streaming configuration
+# Local streaming configuration (bearer token required via SPYCAM_ACCESS_TOKEN)
 streaming:
   enabled: true
   host: "127.0.0.1"
   port: 8080
-  authentication: true
-  access_networks:
-    - lan
-    - vpn

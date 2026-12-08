@@ -54,6 +54,7 @@ class DatabaseManager:
 
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
 
         return connection
 
@@ -88,6 +89,10 @@ class DatabaseManager:
                             label TEXT NOT NULL DEFAULT 'person',
                             confidence REAL NOT NULL
                                 CHECK(confidence >= 0 AND confidence <= 1),
+                            bbox_x1 INTEGER,
+                            bbox_y1 INTEGER,
+                            bbox_x2 INTEGER,
+                            bbox_y2 INTEGER,
                             detected_at REAL NOT NULL,
                             FOREIGN KEY(segment_id)
                                 REFERENCES recording_segments(id)
@@ -95,6 +100,8 @@ class DatabaseManager:
                         )
                         """
                     )
+
+                    self._ensure_detection_bbox_columns(connection)
 
                     connection.execute(
                         """
@@ -129,6 +136,19 @@ class DatabaseManager:
             raise DatabaseError(
                 f"Database initialization failed: {exc}"
             ) from exc
+
+    @staticmethod
+    def _ensure_detection_bbox_columns(connection: sqlite3.Connection) -> None:
+        """Add bounding-box columns to existing detection_events tables if missing."""
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(detection_events)").fetchall()
+        }
+        for column_name in ("bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2"):
+            if column_name not in columns:
+                connection.execute(
+                    f"ALTER TABLE detection_events ADD COLUMN {column_name} INTEGER"
+                )
 
     def create_recording_segment(
         self,
@@ -232,6 +252,7 @@ class DatabaseManager:
         detected_at: float | None = None,
         segment_id: int | None = None,
         label: str = "person",
+        bounding_box: tuple[int, int, int, int] | None = None,
     ) -> int:
         """
         Store a detection event.
@@ -246,7 +267,15 @@ class DatabaseManager:
         if not label.strip():
             raise ValueError("Detection label cannot be empty.")
 
+        if bounding_box is not None and len(bounding_box) != 4:
+            raise ValueError("Bounding box must contain 4 coordinates.")
+
         timestamp = detected_at if detected_at is not None else time()
+        bbox_x1, bbox_y1, bbox_x2, bbox_y2 = (
+            tuple(int(coord) for coord in bounding_box)
+            if bounding_box is not None
+            else (None, None, None, None)
+        )
 
         try:
             with closing(self._connect()) as connection:
@@ -254,13 +283,17 @@ class DatabaseManager:
                     cursor = connection.execute(
                         """
                         INSERT INTO detection_events
-                        (segment_id, label, confidence, detected_at)
-                        VALUES (?, ?, ?, ?)
+                        (segment_id, label, confidence, bbox_x1, bbox_y1, bbox_x2, bbox_y2, detected_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             segment_id,
                             label.strip(),
                             confidence,
+                            bbox_x1,
+                            bbox_y1,
+                            bbox_x2,
+                            bbox_y2,
                             timestamp,
                         ),
                     )
