@@ -2,10 +2,11 @@
 SpyCam - Command Line Interface
 
 Defines operational CLI commands connected to SpyCamRuntime,
-CameraManager, and the SQLite database.
+CameraManager, web credential configuration, and the SQLite database.
 """
 
 from datetime import datetime, timezone
+import getpass
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,12 @@ from spycam import __version__
 from spycam.camera.manager import CameraError, CameraManager
 from spycam.config.settings import Settings, load_settings
 from spycam.storage.database import DatabaseError, DatabaseManager
+from spycam.streaming.credentials import (
+    CredentialStoreError,
+    MINIMUM_PASSWORD_LENGTH,
+    WebCredentialStore,
+    detect_platform_valet,
+)
 
 RUNTIME_STATE_FILENAME = "runtime.json"
 
@@ -28,6 +35,11 @@ app = typer.Typer(
     add_completion=True,
     no_args_is_help=True,
 )
+web_app = typer.Typer(
+    help="Configure SpyCam web streaming authentication.",
+    no_args_is_help=True,
+)
+app.add_typer(web_app, name="web")
 
 
 def _load_cli_settings(config: Path | None) -> Settings:
@@ -78,6 +90,65 @@ def version() -> None:
     typer.echo(f"SpyCam v{__version__}")
 
 
+@web_app.command("config")
+def web_config() -> None:
+    """
+    Configure the SpyCam web interface password (requires sudo / root).
+
+    Detects the host platform and available system valet service,
+    prompts for a new password with confirmation like passwd, and saves
+    a salted scrypt credential record in the Linux system store.
+    """
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        typer.secho(
+            "Permission denied: run with sudo (e.g. 'sudo spycam web config').",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    valet = detect_platform_valet()
+    typer.echo(f"Detected platform: {valet.platform}")
+    typer.echo(f"Detected valet service: {valet.service_name}")
+    typer.echo(f"Credential store: {valet.store_path}")
+
+    for _ in range(3):
+        password = getpass.getpass("New web password: ")
+        if len(password) < MINIMUM_PASSWORD_LENGTH:
+            typer.secho(
+                f"Password must be at least {MINIMUM_PASSWORD_LENGTH} characters.",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+            continue
+
+        confirm = getpass.getpass("Retype new web password: ")
+        if password != confirm:
+            typer.secho(
+                "Sorry, passwords do not match.",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+            continue
+
+        try:
+            store = WebCredentialStore(valet.store_path)
+            store.set_password(password)
+        except (ValueError, CredentialStoreError) as exc:
+            typer.secho(f"Error saving web password: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+
+        typer.echo("spycam: web password updated successfully.")
+        return
+
+    typer.secho(
+        "spycam: password unchanged after maximum attempts.",
+        fg=typer.colors.RED,
+        err=True,
+    )
+    raise typer.Exit(code=1)
+
+
 @app.command()
 def start(
     config: Path | None = typer.Option(
@@ -87,9 +158,9 @@ def start(
         help="Path to a SpyCam YAML configuration file.",
     ),
     allow_remote: bool = typer.Option(
-        False,
-        "--allow-remote",
-        help="Allow streaming on non-loopback host addresses (use only behind TLS/VPN).",
+        True,
+        "--allow-remote/--local-only",
+        help="Allow streaming on non-loopback host addresses such as 0.0.0.0.",
     ),
 ) -> None:
     """Start SpyCam in the foreground (Ctrl+C to stop)."""
@@ -107,8 +178,13 @@ def start(
     typer.echo("SpyCam is running. Press Ctrl+C to stop.")
     if settings.streaming.enabled:
         typer.echo(
-            f"Streaming server: http://{settings.streaming.host}:{settings.streaming.port}"
+            f"Web interface: http://{settings.streaming.host}:{settings.streaming.port}/"
         )
+        if runtime.streaming_security and not runtime.streaming_security.is_configured:
+            typer.secho(
+                "WARNING: Web password is not set. Run 'sudo spycam web config' to unlock streaming.",
+                fg=typer.colors.YELLOW,
+            )
 
     runtime.run_forever()
 
@@ -141,7 +217,12 @@ def status(
     health_data: dict[str, Any] | None = None
 
     if settings.streaming.enabled:
-        health_url = f"http://{settings.streaming.host}:{settings.streaming.port}/health"
+        probe_host = (
+            "127.0.0.1"
+            if settings.streaming.host in ("0.0.0.0", "::")
+            else settings.streaming.host
+        )
+        health_url = f"http://{probe_host}:{settings.streaming.port}/health"
         try:
             response = httpx.get(health_url, timeout=1.0)
             if response.status_code == 200:
@@ -207,7 +288,8 @@ def camera(
 
     typer.echo(
         f"Configured camera: device={settings.camera.device}, "
-        f"resolution={settings.camera.resolution}, fps={settings.camera.fps}"
+        f"resolution={settings.camera.resolution}, fps={settings.camera.fps}, "
+        f"rotate={settings.camera.rotate}"
     )
 
     try:

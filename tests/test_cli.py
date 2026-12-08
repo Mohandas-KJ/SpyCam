@@ -1,6 +1,7 @@
 """Unit tests for the SpyCam CLI commands."""
 
 from pathlib import Path
+import os
 import socket
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,6 +14,7 @@ from spycam.camera.frames import FrameHub
 from spycam.cli.commands import app
 from spycam.config.settings import StreamingSettings
 from spycam.storage.database import DatabaseManager
+from spycam.streaming.credentials import CREDENTIALS_ENV_VAR, WebCredentialStore
 from spycam.streaming.security import StreamingSecurity
 from spycam.streaming.server import StreamingServer
 
@@ -127,6 +129,38 @@ class TestCLI(unittest.TestCase):
             self.assertIn("SpyCam process: Running", result.stdout)
             self.assertIn("Frames captured: 42", result.stdout)
             self.assertIn("segment_id=3", result.stdout)
+
+    def test_web_config_requires_sudo_and_saves_matching_password(self) -> None:
+        with patch("spycam.cli.commands.os.geteuid", return_value=1000):
+            non_root = self.runner.invoke(app, ["web", "config"])
+            self.assertEqual(non_root.exit_code, 1)
+            self.assertIn("sudo", non_root.output)
+
+        with TemporaryDirectory() as tmp:
+            cred_file = Path(tmp) / "web_credentials.json"
+            clean_env = {k: v for k, v in os.environ.items() if k != "SUDO_GID"}
+            clean_env[CREDENTIALS_ENV_VAR] = str(cred_file)
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch("spycam.cli.commands.os.geteuid", return_value=0), \
+                 patch(
+                     "spycam.cli.commands.getpass.getpass",
+                     side_effect=[
+                         "FirstPass123!",
+                         "MismatchPass!",
+                         "ValidAdminPass123!",
+                         "ValidAdminPass123!",
+                     ],
+                 ):
+                result = self.runner.invoke(app, ["web", "config"])
+
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn("Detected platform:", result.stdout)
+            self.assertIn("Detected valet service:", result.stdout)
+            self.assertIn("web password updated successfully", result.stdout)
+
+            store = WebCredentialStore(cred_file)
+            self.assertTrue(store.verify_password("ValidAdminPass123!"))
+            self.assertFalse(store.verify_password("FirstPass123!"))
 
 
 if __name__ == "__main__":

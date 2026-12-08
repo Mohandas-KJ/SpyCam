@@ -44,6 +44,12 @@ class CameraManager:
         self._actual_height = self._height
         self._actual_fps: float = float(settings.fps)
 
+    _ROTATION_CODES = {
+        90: cv2.ROTATE_90_CLOCKWISE,
+        180: cv2.ROTATE_180,
+        270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+    }
+
     @property
     def is_open(self) -> bool:
         """Check whether the camera is initialized."""
@@ -54,7 +60,9 @@ class CameraManager:
 
     @property
     def actual_resolution(self) -> tuple[int, int]:
-        """Return the negotiated (width, height) or configured fallback."""
+        """Return the negotiated (width, height) after configured rotation."""
+        if self.settings.rotate in (90, 270):
+            return self._actual_height, self._actual_width
         return self._actual_width, self._actual_height
 
     @property
@@ -104,15 +112,16 @@ class CameraManager:
             )
 
             self.logger.info(
-                "Camera initialized: %sx%s @ %.2f FPS",
-                self._actual_width,
-                self._actual_height,
+                "Camera initialized: %sx%s @ %.2f FPS (rotate=%s)",
+                self.actual_resolution[0],
+                self.actual_resolution[1],
                 self._actual_fps,
+                self.settings.rotate,
             )
 
     def read(self) -> tuple[bool, np.ndarray | None]:
         """
-        Capture and return the next video frame.
+        Capture and return the next video frame, applying configured rotation.
 
         Returns:
             tuple[bool, numpy.ndarray | None]: Success status and captured frame.
@@ -128,6 +137,10 @@ class CameraManager:
             if not success or frame is None:
                 self.logger.warning("Failed to capture camera frame.")
                 return False, None
+
+            rotation_code = self._ROTATION_CODES.get(self.settings.rotate)
+            if rotation_code is not None:
+                frame = cv2.rotate(frame, rotation_code)
 
             return True, frame
 

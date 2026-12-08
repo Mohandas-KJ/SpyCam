@@ -12,13 +12,13 @@
 
 | Feature | Behavior |
 |---|---|
-| **Single-Owner Capture** | `CaptureWorker` opens `/dev/video*` once via `CameraManager` and publishes frames to `FrameHub`. |
+| **Single-Owner Capture** | `CaptureWorker` opens `/dev/video*` once via `CameraManager` (with configurable `rotate: 0/90/180/270`) and publishes frames to `FrameHub`. |
 | **Shared Frame Pipeline** | `FrameHub` provides ordered non-dropping queues for recording and latest-frame (`maxsize=1`) queues for detection and streaming. |
 | **Detection-Triggered Recording** | Recording stays idle until a person is detected, then records segmented `.mp4` files for `post_detection_seconds` (`180`s default), extending on new detections and rotating at `segment_seconds` (`900`s). |
 | **YOLO Person Detection** | `DetectionWorker` samples frames at `sample_fps` (`5` FPS), detects COCO `person` (class `0`), and throttles duplicate SQLite writes with `cooldown_seconds`. |
 | **SQLite Metadata & Retention** | Stores recording segments (`recording`, `completed`, `failed`) and detection events (timestamp, confidence, bounding box, `segment_id`), with safe retention cleanup of `spycam_*.mp4` files. |
-| **Authenticated Local Streaming** | FastAPI + Uvicorn `/stream` (MJPEG) and `/health` bound to `127.0.0.1:8080` by default, protected with constant-time Bearer token validation (`SPYCAM_ACCESS_TOKEN`). |
-| **Foreground CLI** | `spycam start`, `spycam status`, `spycam camera`, `spycam events`, `spycam recordings`, and `spycam version`. |
+| **Authenticated Web UI & Streaming** | FastAPI + Uvicorn serves a password-protected web interface (`/`), `/stream` (MJPEG), and `/health` on `0.0.0.0:8080`, verified against the Linux credential store (`sudo spycam web config`) or `SPYCAM_ACCESS_TOKEN`. |
+| **Foreground CLI** | `spycam start`, `spycam web config`, `spycam status`, `spycam camera`, `spycam events`, `spycam recordings`, and `spycam version`. |
 
 ---
 
@@ -59,6 +59,7 @@ camera:
   device: 0
   resolution: "1280x720"
   fps: 30
+  rotate: 90
 
 detection:
   enabled: true
@@ -79,7 +80,7 @@ storage:
 
 streaming:
   enabled: true
-  host: "127.0.0.1"
+  host: "0.0.0.0"
   port: 8080
 ```
 
@@ -89,11 +90,13 @@ See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for all validation rules.
 
 ## Quick Start
 
-1. **Generate and export a streaming token** (minimum 32 characters):
+1. **Configure the web interface password (run with `sudo`):**
 
 ```bash
-export SPYCAM_ACCESS_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+sudo .venv/bin/spycam web config
 ```
+
+*(Alternatively, for headless API Bearer access, export a >=32-char `SPYCAM_ACCESS_TOKEN`.)*
 
 2. **Test webcam access:**
 
@@ -106,6 +109,8 @@ spycam camera
 ```bash
 spycam start
 ```
+
+Open `http://<host-ip>:8080/` in your browser and sign in with the password configured in step 1.
 
 4. **Inspect status, recordings, and detection events** (in another terminal):
 

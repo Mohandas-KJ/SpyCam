@@ -16,10 +16,11 @@ class TestConfigSettings(unittest.TestCase):
         settings = Settings()
         self.assertEqual(settings.camera.resolution, "1280x720")
         self.assertEqual(settings.camera.fps, 30)
+        self.assertEqual(settings.camera.rotate, 0)
         self.assertEqual(settings.detection.cooldown_seconds, 5.0)
         self.assertEqual(settings.recording.segment_seconds, 900)
         self.assertEqual(settings.recording.post_detection_seconds, 180)
-        self.assertEqual(settings.streaming.host, "127.0.0.1")
+        self.assertEqual(settings.streaming.host, "0.0.0.0")
         self.assertEqual(settings.streaming.port, 8080)
 
     def test_loads_project_config_yaml(self) -> None:
@@ -27,6 +28,8 @@ class TestConfigSettings(unittest.TestCase):
         settings = load_settings(repo_config)
         self.assertTrue(settings.recording.enabled)
         self.assertTrue(settings.detection.enabled)
+        self.assertEqual(settings.camera.rotate, 90)
+        self.assertEqual(settings.streaming.host, "0.0.0.0")
         self.assertEqual(settings.recording.post_detection_seconds, 180)
 
     def test_missing_explicit_config_raises_file_not_found(self) -> None:
@@ -55,6 +58,8 @@ class TestConfigSettings(unittest.TestCase):
             Settings(camera={"resolution": "invalid"})
         with self.assertRaises(ValidationError):
             Settings(camera={"fps": 0})
+        with self.assertRaises(ValidationError):
+            Settings(camera={"rotate": 45})
         with self.assertRaises(ValidationError):
             Settings(streaming={"port": 80})
 

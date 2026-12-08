@@ -6,6 +6,7 @@ Loads, validates, and provides application settings.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -23,6 +24,7 @@ class CameraSettings(BaseSettings):
     device: int = Field(default=0, ge=0)
     resolution: str = "1280x720"
     fps: int = Field(default=30, ge=1, le=120)
+    rotate: Literal[0, 90, 180, 270] = 0
 
     @field_validator("resolution")
     @classmethod
@@ -89,10 +91,10 @@ class StorageSettings(BaseSettings):
 
 
 class StreamingSettings(BaseSettings):
-    """Authenticated local streaming server configuration."""
+    """Authenticated web streaming server configuration."""
 
     enabled: bool = True
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = Field(default=8080, ge=1024, le=65535)
 
     @field_validator("host")

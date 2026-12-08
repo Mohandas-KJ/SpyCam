@@ -25,6 +25,7 @@ from spycam.recording.recorder import RecorderError, VideoRecorder
 from spycam.recording.segments import SegmentManager
 from spycam.storage.database import DatabaseManager
 from spycam.storage.manager import StorageManager
+from spycam.streaming.credentials import WebCredentialStore
 from spycam.streaming.security import StreamingSecurity
 from spycam.streaming.server import StreamingServer
 from spycam.utils.logger import LOGGER_NAME, get_logger, setup_logger
@@ -43,16 +44,18 @@ class SpyCamRuntime:
     def __init__(
         self,
         settings: Settings,
-        allow_remote: bool = False,
+        allow_remote: bool = True,
         camera_manager: CameraManager | None = None,
         detector: PersonDetector | None = None,
         token: str | None = None,
+        credential_store: WebCredentialStore | None = None,
     ) -> None:
         self.settings = settings
         self.allow_remote = allow_remote
         self._injected_camera = camera_manager
         self._injected_detector = detector
         self._token = token
+        self._credential_store = credential_store
 
         self._lifecycle_lock = Lock()
         self._stop_event = Event()
@@ -173,7 +176,10 @@ class SpyCamRuntime:
 
                 # 6. Streaming security & server
                 if self.settings.streaming.enabled:
-                    self.streaming_security = StreamingSecurity(token=self._token)
+                    self.streaming_security = StreamingSecurity(
+                        token=self._token,
+                        credential_store=self._credential_store,
+                    )
                     self.streaming_server = StreamingServer(
                         settings=self.settings.streaming,
                         frame_hub=self.frame_hub,

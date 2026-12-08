@@ -7,6 +7,7 @@ camera:
   device: 0
   resolution: "1280x720"
   fps: 30
+  rotate: 90  # 0, 90, 180, or 270 degrees clockwise (90 rotates portrait right to landscape)
 
 
 # Person detection configuration
@@ -32,8 +33,8 @@ storage:
   minimum_free_space_gb: 2.0
 
 
-# Local streaming configuration (bearer token required via SPYCAM_ACCESS_TOKEN)
+# Web streaming configuration (password configured via `sudo spycam web config` or SPYCAM_ACCESS_TOKEN)
 streaming:
   enabled: true
-  host: "127.0.0.1"
+  host: "0.0.0.0"
   port: 8080

@@ -86,6 +86,30 @@ class TestCameraAndCaptureWorker(unittest.TestCase):
             worker.stop()
         hub.close()
 
+    def test_camera_rotate_90_rotates_frame_clockwise_and_swaps_resolution(self) -> None:
+        # 20x10 portrait frame (height=20, width=10) -> 10x20 landscape after 90 deg right
+        portrait = np.zeros((20, 10, 3), dtype=np.uint8)
+        portrait[0, 0] = [10, 20, 30]  # top-left becomes top-right after 90 CW
+
+        mock_cap = MagicMock()
+        mock_cap.isOpened.return_value = True
+        mock_cap.get.side_effect = lambda prop: {
+            cv2.CAP_PROP_FRAME_WIDTH: 10,
+            cv2.CAP_PROP_FRAME_HEIGHT: 20,
+            cv2.CAP_PROP_FPS: 30.0,
+        }.get(prop, 0.0)
+        mock_cap.read.return_value = (True, portrait)
+
+        with patch("spycam.camera.manager.cv2.VideoCapture", return_value=mock_cap):
+            manager = CameraManager(CameraSettings(device=0, resolution="10x20", rotate=90))
+            manager.open()
+            self.assertEqual(manager.actual_resolution, (20, 10))
+            ok, rotated = manager.read()
+            self.assertTrue(ok)
+            self.assertEqual(rotated.shape, (10, 20, 3))
+            self.assertEqual(tuple(rotated[0, 19]), (10, 20, 30))
+            manager.close()
+
 
 if __name__ == "__main__":
     unittest.main()

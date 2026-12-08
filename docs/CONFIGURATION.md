@@ -15,6 +15,7 @@ Configuration is validated by Pydantic (`spycam/config/settings.py`) with `extra
 - `device` (`int >= 0`, default `0`): V4L2 camera index.
 - `resolution` (`"WIDTHxHEIGHT"`, default `"1280x720"`): Requested capture dimensions.
 - `fps` (`1..120`, default `30`): Requested capture frame rate. `VideoRecorder` uses the camera's negotiated `actual_fps`.
+- `rotate` (`0 | 90 | 180 | 270`, default `0`, `90` in `config.yaml`): Clockwise rotation applied before detection, streaming, and MP4 recording (`90` rotates portrait frames right into landscape).
 
 ### `detection`
 - `enabled` (`bool`, default `true`): Enables YOLO person detection. Must be `true` if `recording.enabled` is `true`.
@@ -34,6 +35,6 @@ Configuration is validated by Pydantic (`spycam/config/settings.py`) with `extra
 - `minimum_free_space_gb` (`float >= 0.0`, default `2.0`): Minimum free disk space required before and during recording.
 
 ### `streaming`
-- `enabled` (`bool`, default `true`): Enables the FastAPI/Uvicorn streaming server.
-- `host` (`str`, default `"127.0.0.1"`): Bind address. Non-loopback addresses require explicit `--allow-remote` / `allow_remote=True`.
+- `enabled` (`bool`, default `true`): Enables the FastAPI/Uvicorn web UI and streaming server.
+- `host` (`str`, default `"0.0.0.0"`): Bind address (`0.0.0.0` listens on all interfaces; use `--local-only` on `spycam start` or set `127.0.0.1` to restrict locally).
 - `port` (`1024..65535`, default `8080`): HTTP listening port.

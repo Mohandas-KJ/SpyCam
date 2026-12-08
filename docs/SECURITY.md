@@ -2,25 +2,24 @@
 
 ## Authentication Model
 
-- All requests to `/stream` require an `Authorization: Bearer <token>` header.
-- The expected token is read exclusively from the `SPYCAM_ACCESS_TOKEN` environment variable (`StreamingSecurity` in `spycam/streaming/security.py`).
-- Tokens must be at least **32 characters** long (`MINIMUM_TOKEN_LENGTH = 32`); shorter tokens raise an error at startup.
-- Tokens are verified in constant time using `secrets.compare_digest`.
-- If `SPYCAM_ACCESS_TOKEN` is unset, `/stream` rejects all requests with HTTP `503 Service Unavailable`—it never falls back to open access.
-- Tokens are never written to logs, `config.yaml`, `runtime.json`, or SQLite.
+SpyCam supports two authentication methods, and `/stream` rejects all requests (`503 Service Unavailable`) until at least one is configured:
 
-## Generating a Token
+1. **System Web Password (`sudo spycam web config`):**
+   - Requires administrator privileges (`sudo`, `os.geteuid() == 0`).
+   - Detects the host platform (`linux`, `darwin`, `windows`) and available credential/valet service (`freedesktop-secret-service`, `kde-kwallet`, `systemd-creds`, `linux-system-store`, `macos-keychain`, `windows-credential-manager`).
+   - Prompts twice with hidden input (like `passwd`) and stores a **salted `scrypt` password hash** (`n=16384, r=8, p=1`) in `/etc/spycam/web_credentials.json` (`0640` root + invoking `SUDO_GID`, or `0600` root-only). Plaintext passwords are never saved to disk.
+   - The web interface (`GET /`) displays a password login prompt, submits `POST /login` for server-side verification, and issues an `HttpOnly`, `SameSite=Strict` session cookie (`spycam_session`) for `/stream`.
 
-```bash
-export SPYCAM_ACCESS_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-```
+2. **API Bearer Token (`SPYCAM_ACCESS_TOKEN`):**
+   - Optional environment variable (`>= 32` characters) verified in constant time via `secrets.compare_digest` for headless/CLI streaming clients (`Authorization: Bearer ...`).
+   - Never stored in source code, `config.yaml`, `runtime.json`, SQLite, or logs.
 
 ## Network Exposure Rules
 
-- By default, SpyCam binds strictly to `127.0.0.1:8080`.
-- Non-loopback binding (e.g., `0.0.0.0` or a LAN IP) is rejected with `StreamingServerError` unless `--allow-remote` is explicitly passed.
-- HTTP Bearer authentication does **not** encrypt traffic in transit. Do not expose SpyCam directly to untrusted networks or the public internet; use an SSH tunnel, VPN (e.g., WireGuard/Tailscale), or a TLS-terminating reverse proxy with firewall rules.
+- By default, `config.yaml` binds the web server to `0.0.0.0:8080`.
+- If unconfigured, `/login` and `/stream` return `503` and refuse all access.
+- HTTP traffic is unencrypted on its own. When exposing SpyCam beyond localhost, place it behind a VPN (WireGuard/Tailscale), SSH tunnel, or TLS reverse proxy with firewall rules.
 
 ## Privacy & Transparency
 
-- SpyCam runs as a visible foreground process (`spycam start`), logs startup/capture/streaming events to `~/SpyCam/logs/spycam.log`, and performs no hidden persistence or automatic router port forwarding.
+- SpyCam runs as a visible foreground process (`spycam start`), logs startup/capture/streaming/login events to `~/SpyCam/logs/spycam.log`, and performs no hidden persistence or automatic router port forwarding.
