@@ -1,5 +1,9 @@
 # SpyCam
 
+<p align="center">
+  <img src="assets/banner.png" alt="SpyCam Icon">
+</p>
+
 ### See. Detect. Record. Stay in Control.
 
 **SpyCam** is a Linux webcam monitoring application combining single-owner camera capture, AI person detection (YOLOv8), detection-triggered MP4 recording, SQLite metadata persistence, and authenticated local MJPEG streaming.
