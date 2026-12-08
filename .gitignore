@@ -54,6 +54,7 @@ secrets.yml
 # Local configuration overrides
 config.local.yaml
 config.local.yml
+ag/
 
 # SpyCam runtime data
 SpyCam/
